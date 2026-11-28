@@ -322,7 +322,7 @@ ui <- fluidPage(
   sidebarLayout(
     sidebarPanel(width = 5,
       helpText("Set each program's share of the total population, then choose who is on each program in its panel below."),
-      numericInput("popTotal", "Total population", 116615996, min=1, step=1000),
+      numericInput("popTotal", "Total population", 331449281, min=1, step=1000),   # 2020 Census US resident population
       tags$hr(style="margin:12px 0"),
       tags$h4(style="font-size:15px;margin:0 0 4px", "Screening Preference and Program"),
       div(class="prog", style="border-left:4px solid #5b6b72",
