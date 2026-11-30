@@ -225,28 +225,29 @@ score_pop <- function(cov, prices, usual = FALSE) {
 POP_MODES <- c("US census (45–74)" = "census", "Enter age, race and sex percentages" = "props",
                "Enter age-by-sex and race percentages" = "jointas",
                "Upload counts or percentages for all 180 person types" = "upload")
-popMixUI <- function(X) {
+`%or%` <- function(x, y) if (is.null(x)) y else x
+popMixUI <- function(X, d = list()) {   # d: optional defaults (mode, age, race, sex, rc = race %s)
   who <- if (X == "ALL") "your population's" else "this subgroup's"
   sub <- function(t) tags$div(style="font-size:12px;color:#42555e;margin:4px 0 2px", t)
   cond <- function(m) sprintf("input.popmode_%s == '%s'", X, m)
   tagList(
-    selectInput(paste0("popmode_",X), "Population definition", POP_MODES),
+    selectInput(paste0("popmode_",X), "Population definition", POP_MODES, selected = d$mode %or% "census"),
     conditionalPanel(cond("census"),
       if (X == "ALL")
         helpText("We use US census counts to set the share of each of the 180 person types (each single year of age 45–74 × race [White, Black, Other] × sex), so the population matches the US age, race and sex mix.")
       else tagList(
         helpText("This subgroup's people follow the US census mix. Narrow it with the age, race and sex filters below."),
-        sliderInput(paste0("age_",X), "Ages", 45, 74, c(45,74), step=1, sep=""),
+        sliderInput(paste0("age_",X), "Ages", 45, 74, d$age %or% c(45,74), step=1, sep=""),
         div(class="row2",
-          checkboxGroupInput(paste0("race_",X), "Race", c("White"="1","Black"="2","Other"="3"), c("1","2","3"), inline=TRUE),
-          checkboxGroupInput(paste0("sex_",X), "Sex", c("Male"="1","Female"="2"), c("1","2"), inline=TRUE)))),
+          checkboxGroupInput(paste0("race_",X), "Race", c("White"="1","Black"="2","Other"="3"), d$race %or% c("1","2","3"), inline=TRUE),
+          checkboxGroupInput(paste0("sex_",X), "Sex", c("Male"="1","Female"="2"), d$sex %or% c("1","2"), inline=TRUE)))),
     conditionalPanel(cond("props"),
       helpText(sprintf("Enter %s percentage in each age group, race and sex. Edit only the values you know; the rest stay at US census values. Make each group sum to 100%% (otherwise it is rescaled).", who)),
       sub("Age (%)"),
       fluidRow(lapply(1:3, function(i) column(4, numericInput(paste0("ab_",X,"_",i), AGE_BANDS[i], round(CENS_BAND[i]*100,1), 0, 100, 0.1)))),
       fluidRow(lapply(4:6, function(i) column(4, numericInput(paste0("ab_",X,"_",i), AGE_BANDS[i], round(CENS_BAND[i]*100,1), 0, 100, 0.1)))),
       sub("Race (%)"),
-      fluidRow(lapply(1:3, function(i) column(4, numericInput(paste0("rc_",X,"_",i), c("White","Black","Other")[i], round(CENS_RACE[i]*100,1), 0, 100, 0.1)))),
+      fluidRow(lapply(1:3, function(i) column(4, numericInput(paste0("rc_",X,"_",i), c("White","Black","Other")[i], (d$rc %or% round(CENS_RACE*100,1))[i], 0, 100, 0.1)))),
       sub("Sex (%)"),
       fluidRow(lapply(1:2, function(i) column(6, numericInput(paste0("sx_",X,"_",i), c("Male","Female")[i], round(CENS_SEX[i]*100,1), 0, 100, 0.1))))),
     conditionalPanel(cond("jointas"),
@@ -269,11 +270,23 @@ popMixUI <- function(X) {
 # ---- one program panel, with any number of subgroups ------------------------
 # Each subgroup X = "<program>_<k>" (e.g. MCIC_2) has its own share of the program's people, its own
 # population mix and its own screening trajectory. Results are reported for the program as a whole.
+# Default example (the poster scenario): 1,000,000 adults; MCIC off; MCIF split by age, MFIF by race (typed
+# percentages), MFIC by sex; evidence-based during levels; program costs per person reached.
+# Each subgroup: share = % of the total population; mode/age/race/sex/rc = population; before, dmode, amode, aval.
 PROG_DEF <- list(
-  MCIC = list(en=TRUE,  pct=30, before=30, dval=40),
-  MCIF = list(en=FALSE, pct=10, before=30, dval=40),
-  MFIF = list(en=TRUE,  pct=70, before=10, dval=20),
-  MFIC = list(en=FALSE, pct=10, before=10, dval=20))
+  MCIC = list(en = FALSE, before = 30, dval = 40, cost = NA,
+              subs = list(list(share = 0, before = 30))),
+  MCIF = list(en = TRUE, before = 30, dval = 40, cost = 20,
+              subs = list(list(share = 5.25,  age = c(45, 49), before = 30, dmode = "evhi", amode = "spec", aval = 44),
+                          list(share = 24.75, age = c(50, 74), before = 40))),
+  MFIF = list(en = TRUE, before = 10, dval = 20, cost = 25,
+              subs = list(list(share = 39.85, mode = "props", rc = c(100, 0, 0), before = 15),
+                          list(share = 6.05,  mode = "props", rc = c(0, 100, 0), before = 10, dmode = "evhi", amode = "spec", aval = 22),
+                          list(share = 4.1,   mode = "props", rc = c(0, 0, 100), before = 10, dmode = "evhi", amode = "spec", aval = 22))),
+  MFIC = list(en = TRUE, before = 10, dval = 20, cost = 150,
+              subs = list(list(share = 9.76,  sex = "1", before = 8,  dmode = "evhi", amode = "spec", aval = 18),
+                          list(share = 10.24, sex = "2", before = 12, dmode = "evlo"))))
+DEFAULT_POP <- 1e6
 MAX_SUB <- 10
 # Evidence-based during-intervention levels: pooled odds ratios from randomized trials in Dougherty et al. 2018
 # (JAMA Intern Med; random effects, low/medium risk of bias). during = OR*x / (1 - x + OR*x), x = before level.
@@ -288,23 +301,23 @@ ev_during <- function(C, b, mode) {
 }
 DURING_CHOICES <- c("Evidence: typical" = "ev", "Evidence: low" = "evlo", "Evidence: high" = "evhi",
                     "+10 pts" = "mod", "+20 pts" = "int", "Exact %" = "exact")
-subPanel <- function(C, k, share) {
-  X <- paste0(C, "_", k); def <- PROG_DEF[[C]]; L <- LIM(C)
+subPanel <- function(C, k, s = list(share = 0)) {   # s: this subgroup's defaults (see PROG_DEF)
+  X <- paste0(C, "_", k); def <- PROG_DEF[[C]]; L <- LIM(C); b <- s$before %or% def$before
   div(id = paste0("sub_", X), class = "sub",
     div(class = "sub-head", sprintf("Subgroup %d", k)),
-    div(style = "max-width:230px", numericInput(paste0("subpct_", X), "Share of total population (%)", share, min = 0, max = 100, step = 0.1)),
+    div(style = "max-width:230px", numericInput(paste0("subpct_", X), "Share of total population (%)", s$share %or% 0, min = 0, max = 100, step = 0.1)),
     tags$div(class="elig-label", "Who is in this subgroup (population mix)"),
-    popMixUI(X),
+    popMixUI(X, s),
     tags$div(class="elig-label", sprintf("Screening trajectory (%s %%)", L$unit)),
-    sliderInput(paste0("before_",X), "Before intervention — baseline (%)", 0, L$bmax, def$before, step=1),
-    radioButtons(paste0("dmode_",X), "During intervention", DURING_CHOICES, "ev", inline=TRUE),
+    sliderInput(paste0("before_",X), "Before intervention — baseline (%)", 0, L$bmax, b, step=1),
+    radioButtons(paste0("dmode_",X), "During intervention", DURING_CHOICES, s$dmode %or% "ev", inline=TRUE),
     uiOutput(paste0("evnote_", X)),
     conditionalPanel(sprintf("input.dmode_%s == 'exact'", X),
-                 sliderInput(paste0("dval_",X), "During screening (%)", 0, L$dmax, def$dval, step=1)),
+                 sliderInput(paste0("dval_",X), "During screening (%)", 0, L$dmax, s$dval %or% def$dval, step=1)),
     radioButtons(paste0("amode_",X), "After intervention",
-                 c("Same as before"="same","Specify %"="spec"), "same", inline=TRUE),
+                 c("Same as before"="same","Specify %"="spec"), s$amode %or% "same", inline=TRUE),
     conditionalPanel(sprintf("input.amode_%s == 'spec'", X),
-                 sliderInput(paste0("aval_",X), "After screening (%) — kept between before and during", 0, L$dmax, def$before, step=1)))
+                 sliderInput(paste0("aval_",X), "After screening (%) — kept between before and during", 0, L$dmax, s$aval %or% b, step=1)))
 }
 progPanel <- function(C) {
   meta <- PROGS[[C]]; def <- PROG_DEF[[C]]
@@ -314,9 +327,9 @@ progPanel <- function(C) {
         HTML(sprintf("<b style='color:%s'>%s</b> <span class='prog-sub'>%s</span>", meta$col, C, meta$label)), value=def$en),
       span(class="cov", textOutput(paste0("cov_",C), inline=TRUE))),
     conditionalPanel(sprintf("input.en_%s", C),
-      div(style="max-width:230px", numericInput(paste0("nsub_",C), "Number of subgroups", 1, min = 1, max = MAX_SUB, step = 1)),
+      div(style="max-width:230px", numericInput(paste0("nsub_",C), "Number of subgroups", length(def$subs), min = 1, max = MAX_SUB, step = 1)),
       helpText("Split this program into subgroups, each with its own share of the total population, its own population mix and its own screening levels."),
-      div(id = paste0("subs_", C), subPanel(C, 1, def$pct)),
+      div(id = paste0("subs_", C), lapply(seq_along(def$subs), function(k) subPanel(C, k, def$subs[[k]]))),
       uiOutput(paste0("submsg_", C))))
 }
 
@@ -349,9 +362,9 @@ ui <- fluidPage(
     .block{background:#fff;border:1px solid #d9e3e7;border-radius:12px;padding:15px 17px;margin-top:16px}
     .block h4{margin:0 0 8px;font-size:15px}
     .block{overflow-x:auto;min-width:0}
-    .block table{width:100%;max-width:100%;font-size:12.5px;margin-bottom:0}
-    .block table th{white-space:normal;vertical-align:bottom;line-height:1.2;padding:6px 6px}
-    .block table td{white-space:nowrap;padding:6px 6px;font-variant-numeric:tabular-nums}
+    .block table{width:100%;max-width:100%;font-size:12px;margin-bottom:0;table-layout:auto}
+    .block table th{white-space:normal;vertical-align:bottom;line-height:1.2;padding:5px 4px}
+    .block table td{white-space:normal;line-height:1.25;padding:5px 4px;font-variant-numeric:tabular-nums}
     .card{min-width:0;overflow:hidden}
     .card .v{overflow-wrap:anywhere}
     .covbar{display:flex;height:26px;border-radius:7px;overflow:hidden;border:1px solid #d9e3e7;margin-bottom:6px}
@@ -371,7 +384,7 @@ ui <- fluidPage(
   sidebarLayout(
     sidebarPanel(width = 5,
       helpText("Switch on each program and set its subgroups. Each subgroup has its own share of the total population, population mix and screening levels."),
-      numericInput("popTotal", "Total population", 331449281, min=1, step=1000),   # 2020 Census US resident population
+      numericInput("popTotal", "Total population", DEFAULT_POP, min=1, step=1000),
       tags$hr(style="margin:12px 0"),
       tags$h4(style="font-size:15px;margin:0 0 4px", "Screening Preference and Program"),
       div(class="prog", style="border-left:4px solid #5b6b72",
@@ -392,7 +405,7 @@ ui <- fluidPage(
         tags$div(class="elig-label", "Program cost (per person reached)"),
         helpText("Enter the cost of delivering each program (for example outreach, mailing or navigation) per person it covers. Leave blank to exclude."),
         fluidRow(lapply(ORDER, function(C) column(6,
-          numericInput(paste0("p_prog_", C), paste(C, "program"), value = NA, min = 0, step = 1)))),
+          numericInput(paste0("p_prog_", C), paste(C, "program"), value = PROG_DEF[[C]]$cost, min = 0, step = 1)))),
         actionButton("resetPrices", "Reset to default prices", class = "btn-sm"),
         helpText("Cost = predicted procedure counts × procedure prices + predicted cancer-care quantities × these prices. Program costs are added only when entered above."))
     ),
@@ -471,10 +484,10 @@ server <- function(input, output, session) {
     })
   }
   popOutputs("ALL")
-  for (C in ORDER) { popOutputs(paste0(C, "_1")); evOutputs(paste0(C, "_1"), C) }
+  for (C in ORDER) for (k in seq_along(PROG_DEF[[C]]$subs)) { popOutputs(paste0(C, "_", k)); evOutputs(paste0(C, "_", k), C) }
 
   # ---- subgroups: add or remove subgroup panels when a program's number of subgroups changes ----
-  nsub <- do.call(reactiveValues, setNames(as.list(rep(1, length(ORDER))), ORDER))
+  nsub <- do.call(reactiveValues, setNames(lapply(ORDER, function(C) length(PROG_DEF[[C]]$subs)), ORDER))
   for (C in ORDER) local({
     Cc <- C
     observeEvent(input[[paste0("nsub_", Cc)]], {
@@ -482,7 +495,7 @@ server <- function(input, output, session) {
       if (is.null(want) || is.na(want)) return()
       want <- max(1, min(MAX_SUB, round(want))); have <- isolate(nsub[[Cc]])
       if (want > have) for (k in (have + 1):want) {
-        insertUI(paste0("#subs_", Cc), "beforeEnd", subPanel(Cc, k, 0), immediate = TRUE)
+        insertUI(paste0("#subs_", Cc), "beforeEnd", subPanel(Cc, k), immediate = TRUE)
         popOutputs(paste0(Cc, "_", k)); evOutputs(paste0(Cc, "_", k), Cc)
       }
       if (want < have) for (k in have:(want + 1)) removeUI(paste0("#sub_", Cc, "_", k), immediate = TRUE)
@@ -496,7 +509,7 @@ server <- function(input, output, session) {
   # each subgroup's share of the TOTAL population (%), for one program
   subshares <- function(C) vapply(seq_len(nsub[[C]]), function(k) {
     v <- input[[paste0("subpct_", C, "_", k)]]
-    if (is.null(v) || is.na(v) || v < 0) (if (k == 1 && is.null(v)) PROG_DEF[[C]]$pct else 0) else v }, 1)
+    if (is.null(v) || is.na(v) || v < 0) (if (is.null(v) && k <= length(PROG_DEF[[C]]$subs)) PROG_DEF[[C]]$subs[[k]]$share else 0) else v }, 1)
 
   # relative weights of the 180 person types among one program's people (non-census modes)
   progW <- function(C) {
@@ -535,7 +548,7 @@ server <- function(input, output, session) {
     for (k in names(PROC_PRICE_LABELS)) updateNumericInput(session, paste0("p_", k), value = DEFAULT_PRICES[[k]])
     for (ph in names(PHASE_LABELS)) for (s in 1:4)
       updateNumericInput(session, paste0("p_", ph, "_", s), value = round(DEFAULT_PRICES[[ph]][s]))
-    for (C in ORDER) updateNumericInput(session, paste0("p_prog_", C), value = NA)
+    for (C in ORDER) updateNumericInput(session, paste0("p_prog_", C), value = PROG_DEF[[C]]$cost)
   })
 
   # resolve one subgroup's before/during/after % from its controls (snapped to the model grid); X = subgroup, C = program
@@ -698,10 +711,10 @@ server <- function(input, output, session) {
       g <- grp[i, ]; s <- a[a$prog == g$prog & a$sub == g$sub, ]
       usual <- rate_of(lookup(g$prog, g$before, g$before, g$before), s, o)
       inter <- rate_of(lookup(g$prog, g$before, g$during, g$after), s, o)
-      data.frame(Outcome = names(EQ_OUTCOMES)[EQ_OUTCOMES == o],
+      data.frame(Outcome = c(cancer_death = "CRC deaths", LifeY_lost = "Life-years lost")[[o]],
                  Group = if (nsubs[[g$prog]] > 1) sprintf("%s subgroup %d", g$prog, g$sub) else g$prog,
-                 Test = LIM(g$prog)$unit,
-                 `Usual care: rate` = sprintf("%.2f", usual), `Intervention: rate` = sprintf("%.2f", inter),
+                 Test = if (COLO_PRIMARY[[g$prog]]) "Colonoscopy" else "FIT",
+                 `Usual care (per 1,000)` = sprintf("%.2f", usual), `Intervention (per 1,000)` = sprintf("%.2f", inter),
                  Improvement = sprintf("%.2f", usual - inter), check.names = FALSE)
     }))))
   }, align = "lllrrr", sanitize.text.function = function(x) x, width = "100%")
