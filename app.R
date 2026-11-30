@@ -275,6 +275,19 @@ PROG_DEF <- list(
   MFIF = list(en=TRUE,  pct=70, before=10, dval=20),
   MFIC = list(en=FALSE, pct=10, before=10, dval=20))
 MAX_SUB <- 10
+# Evidence-based during-intervention levels: pooled odds ratios from randomized trials in Dougherty et al. 2018
+# (JAMA Intern Med; random effects, low/medium risk of bias). during = OR*x / (1 - x + OR*x), x = before level.
+# FIT-measured programs use the FIT-intervention curve (9 trials); colonoscopy-measured programs use the routine
+# colonoscopy curve (9 trials). low / typical / high = lower 95% CI, pooled estimate, upper 95% CI.
+EVID <- list(fit  = c(evlo = 2.51, ev = 3.35, evhi = 4.48),
+             colo = c(evlo = 1.47, ev = 2.18, evhi = 3.24))
+EV_LABEL <- c(evlo = "low", ev = "typical", evhi = "high")
+ev_during <- function(C, b, mode) {
+  OR <- EVID[[if (COLO_PRIMARY[[C]]) "colo" else "fit"]][[mode]]; x <- b / 100
+  min(LIM(C)$dmax, round(100 * OR * x / (1 - x + OR * x)))
+}
+DURING_CHOICES <- c("Evidence: typical" = "ev", "Evidence: low" = "evlo", "Evidence: high" = "evhi",
+                    "+10 pts" = "mod", "+20 pts" = "int", "Exact %" = "exact")
 subPanel <- function(C, k, share) {
   X <- paste0(C, "_", k); def <- PROG_DEF[[C]]; L <- LIM(C)
   div(id = paste0("sub_", X), class = "sub",
@@ -284,8 +297,8 @@ subPanel <- function(C, k, share) {
     popMixUI(X),
     tags$div(class="elig-label", sprintf("Screening trajectory (%s %%)", L$unit)),
     sliderInput(paste0("before_",X), "Before intervention — baseline (%)", 0, L$bmax, def$before, step=1),
-    radioButtons(paste0("dmode_",X), "During intervention",
-                 c("Moderate (+10 pts)"="mod","Intensive (+20 pts)"="int","Exact %"="exact"), "mod", inline=TRUE),
+    radioButtons(paste0("dmode_",X), "During intervention", DURING_CHOICES, "ev", inline=TRUE),
+    uiOutput(paste0("evnote_", X)),
     conditionalPanel(sprintf("input.dmode_%s == 'exact'", X),
                  sliderInput(paste0("dval_",X), "During screening (%)", 0, L$dmax, def$dval, step=1)),
     radioButtons(paste0("amode_",X), "After intervention",
@@ -442,8 +455,23 @@ server <- function(input, output, session) {
       p(style = sprintf("font-size:12.5px;margin:4px 0 0;color:%s", if (!u$ok || isTRUE(u$warn)) "#c0453a" else "#2f8f5b"), u$msg)
     })
   }
+  # note under "During intervention": the level the evidence-based choice gives, and where it comes from
+  evOutputs <- function(X, C) {
+    force(X); force(C)   # bind now: this is called inside loops
+    output[[paste0("evnote_", X)]] <- renderUI({
+      dm <- input[[paste0("dmode_", X)]] %||% "ev"
+      if (!dm %in% names(EV_LABEL)) return(NULL)
+      b <- input[[paste0("before_", X)]] %||% PROG_DEF[[C]]$before
+      kind <- if (COLO_PRIMARY[[C]]) "colo" else "fit"
+      p(style = "font-size:12px;color:#42555e;margin:-4px 0 8px",
+        HTML(sprintf("During = <b>%d%%</b> (from %d%% before). %s effect of %s interventions in randomized trials: odds ratio %.2f (Dougherty et al., JAMA Intern Med 2018; %s).",
+          ev_during(C, b, dm), b, tools::toTitleCase(EV_LABEL[[dm]]),
+          if (kind == "colo") "colonoscopy-promoting" else "FIT-based", EVID[[kind]][[dm]],
+          if (dm == "ev") "pooled estimate" else if (dm == "evlo") "lower 95% confidence limit" else "upper 95% confidence limit")))
+    })
+  }
   popOutputs("ALL")
-  for (C in ORDER) popOutputs(paste0(C, "_1"))
+  for (C in ORDER) { popOutputs(paste0(C, "_1")); evOutputs(paste0(C, "_1"), C) }
 
   # ---- subgroups: add or remove subgroup panels when a program's number of subgroups changes ----
   nsub <- do.call(reactiveValues, setNames(as.list(rep(1, length(ORDER))), ORDER))
@@ -455,7 +483,7 @@ server <- function(input, output, session) {
       want <- max(1, min(MAX_SUB, round(want))); have <- isolate(nsub[[Cc]])
       if (want > have) for (k in (have + 1):want) {
         insertUI(paste0("#subs_", Cc), "beforeEnd", subPanel(Cc, k, 0), immediate = TRUE)
-        popOutputs(paste0(Cc, "_", k))
+        popOutputs(paste0(Cc, "_", k)); evOutputs(paste0(Cc, "_", k), Cc)
       }
       if (want < have) for (k in have:(want + 1)) removeUI(paste0("#sub_", Cc, "_", k), immediate = TRUE)
       nsub[[Cc]] <- want
@@ -514,8 +542,9 @@ server <- function(input, output, session) {
   rates_of <- function(X, C) {
     L <- LIM(C)
     b <- input[[paste0("before_",X)]] %||% PROG_DEF[[C]]$before
-    d <- switch(input[[paste0("dmode_",X)]] %||% "mod",
-                mod = min(L$dmax, b+10), int = min(L$dmax, b+20), exact = input[[paste0("dval_",X)]] %||% b)
+    dm <- input[[paste0("dmode_",X)]] %||% "ev"
+    d <- switch(dm, mod = min(L$dmax, b+10), int = min(L$dmax, b+20), exact = input[[paste0("dval_",X)]] %||% b,
+                ev_during(C, b, dm))
     a <- if ((input[[paste0("amode_",X)]] %||% "same") == "same") b else (input[[paste0("aval_",X)]] %||% b)
     snap(C, b, d, a)
   }
