@@ -279,7 +279,7 @@ subPanel <- function(C, k, share) {
   X <- paste0(C, "_", k); def <- PROG_DEF[[C]]; L <- LIM(C)
   div(id = paste0("sub_", X), class = "sub",
     div(class = "sub-head", sprintf("Subgroup %d", k)),
-    div(style = "max-width:230px", numericInput(paste0("subpct_", X), "Share of this program's people (%)", share, min = 0, max = 100, step = 1)),
+    div(style = "max-width:230px", numericInput(paste0("subpct_", X), "Share of total population (%)", share, min = 0, max = 100, step = 0.1)),
     tags$div(class="elig-label", "Who is in this subgroup (population mix)"),
     popMixUI(X),
     tags$div(class="elig-label", sprintf("Screening trajectory (%s %%)", L$unit)),
@@ -302,8 +302,8 @@ progPanel <- function(C) {
       span(class="cov", textOutput(paste0("cov_",C), inline=TRUE))),
     conditionalPanel(sprintf("input.en_%s", C),
       div(style="max-width:230px", numericInput(paste0("nsub_",C), "Number of subgroups", 1, min = 1, max = MAX_SUB, step = 1)),
-      helpText("Split this program's people into subgroups, each with its own population and screening levels."),
-      div(id = paste0("subs_", C), subPanel(C, 1, 100)),
+      helpText("Split this program into subgroups, each with its own share of the total population, its own population mix and its own screening levels."),
+      div(id = paste0("subs_", C), subPanel(C, 1, def$pct)),
       uiOutput(paste0("submsg_", C))))
 }
 
@@ -357,19 +357,14 @@ ui <- fluidPage(
   p(class="lead", "This tool estimates the cancers, cancer deaths, life-years and costs of colorectal cancer screening programs for a population you define, compared with usual care. It uses metamodels trained on the NC-CRC simulation, so you can test different populations, screening levels and prices and see the results instantly."),
   sidebarLayout(
     sidebarPanel(width = 5,
-      helpText("Set each program's share of the total population, then choose who is on each program in its panel below."),
+      helpText("Switch on each program and set its subgroups. Each subgroup has its own share of the total population, population mix and screening levels."),
       numericInput("popTotal", "Total population", 331449281, min=1, step=1000),   # 2020 Census US resident population
       tags$hr(style="margin:12px 0"),
       tags$h4(style="font-size:15px;margin:0 0 4px", "Screening Preference and Program"),
       div(class="prog", style="border-left:4px solid #5b6b72",
-        div(class="prog-head", tags$b("Share of population on each program")),
-        helpText("Enter the percentage of the total population on each program. Any remainder stays on usual care. Programs that are switched off below are not counted."),
-        fluidRow(lapply(ORDER, function(C) column(6,
-          numericInput(paste0("pct_",C), sprintf("%s (%%)", C),
-                       c(MCIC = 30, MCIF = 0, MFIF = 70, MFIC = 0)[[C]], min = 0, max = 100, step = 1)))),
+        div(class="prog-head", tags$b("Share of the total population")),
+        helpText("Every subgroup's share is a percentage of the total population, across all programs. Anyone not in a subgroup stays on usual care. Programs that are switched off are not counted."),
         uiOutput("sharemsg")),
-      p(style="font-size:12.5px;color:#6b7d85;margin:0 0 10px",
-        "Then switch on each program and set its screening levels."),
       lapply(ORDER, progPanel),
       div(class="prog", style="border-left:4px solid #5b6b72",
         div(class="prog-head", tags$b("Prices")),
@@ -466,14 +461,14 @@ server <- function(input, output, session) {
       nsub[[Cc]] <- want
     }, ignoreInit = TRUE)
     output[[paste0("submsg_", Cc)]] <- renderUI({
-      n <- nsub[[Cc]]; if (n <= 1) return(NULL)
-      sh <- vapply(seq_len(n), function(k) { v <- input[[paste0("subpct_", Cc, "_", k)]]; if (is.null(v) || is.na(v) || v < 0) 0 else v }, 1)
-      st <- "font-size:12.5px;margin:4px 0 0;color:%s"
-      if (sum(sh) <= 0) p(style = sprintf(st, "#c0453a"), "Give at least one subgroup a share above 0%.")
-      else if (abs(sum(sh) - 100) < 1e-4) p(style = sprintf(st, "#2f8f5b"), "Subgroups add up to 100% of this program's people.")
-      else p(style = sprintf(st, "#c77d0a"), sprintf("Subgroups add up to %.1f%% of this program's people; they are rescaled to 100%%.", sum(sh)))
+      p(style = "font-size:12.5px;margin:4px 0 0;color:#42555e",
+        sprintf("%s covers %.1f%% of the total population (its subgroups added together).", Cc, sum(subshares(Cc))))
     })
   })
+  # each subgroup's share of the TOTAL population (%), for one program
+  subshares <- function(C) vapply(seq_len(nsub[[C]]), function(k) {
+    v <- input[[paste0("subpct_", C, "_", k)]]
+    if (is.null(v) || is.na(v) || v < 0) (if (k == 1 && is.null(v)) PROG_DEF[[C]]$pct else 0) else v }, 1)
 
   # relative weights of the 180 person types among one program's people (non-census modes)
   progW <- function(C) {
@@ -538,13 +533,7 @@ server <- function(input, output, session) {
     rows <- list(); warns <- character(0); assigned <- 0
     for (C in ORDER) {
       if (!isTRUE(input[[paste0("en_",C)]])) next
-      pct <- input[[paste0("pct_",C)]]; if (is.null(pct) || is.na(pct) || pct <= 0) next
-      cnt <- pct/100 * total
-      n <- nsub[[C]]
-      sh <- vapply(seq_len(n), function(k) { v <- input[[paste0("subpct_", C, "_", k)]]
-        if (is.null(v) || is.na(v) || v < 0) (if (k == 1 && n == 1) 100 else 0) else v }, 1)
-      if (n == 1) sh <- 100   # a single subgroup is the whole program
-      if (sum(sh) <= 0) { warns <- c(warns, sprintf("%s: give at least one subgroup a share above 0%%.", C)); next }
+      n <- nsub[[C]]; sh <- subshares(C)          # each subgroup's % of the total population
       for (k in seq_len(n)) {
         if (sh[k] <= 0) next
         X <- paste0(C, "_", k); lab <- if (n > 1) sprintf("%s subgroup %d", C, k) else C
@@ -557,7 +546,7 @@ server <- function(input, output, session) {
           pool <- PT; pool$w <- progW(X); pool <- pool[pool$w > 0, ]
         }
         if (!nrow(pool) || sum(pool$w) <= 0) { warns <- c(warns, sprintf("%s has no one in its selected population mix.", lab)); next }
-        ck <- cnt * sh[k] / sum(sh)
+        ck <- sh[k] / 100 * total
         pool$count <- ck * pool$w / sum(pool$w)
         r <- rates_of(X, C)
         pool$prog <- C; pool$sub <- k
@@ -604,15 +593,15 @@ server <- function(input, output, session) {
   })
   output$sharemsg <- renderUI({
     on  <- ORDER[vapply(ORDER, function(C) isTRUE(input[[paste0("en_",C)]]), logical(1))]
-    val <- function(C) { v <- input[[paste0("pct_",C)]]; if (is.null(v) || is.na(v) || v < 0) 0 else v }
+    val <- function(C) sum(subshares(C))
     tot <- sum(vapply(on, val, numeric(1)))
     off <- setdiff(ORDER, on); off <- off[vapply(off, val, numeric(1)) > 0]
     st <- "font-size:12.5px;margin:4px 0 0;color:%s"
     main <- if (tot > 100.0001)
-      p(style = sprintf(st, "#c0453a"), sprintf("Programs add up to %.1f%% of the population, which is more than 100%%. Lower one or more shares.", tot))
+      p(style = sprintf(st, "#c0453a"), sprintf("All subgroups add up to %.1f%% of the population, which is more than 100%%. Lower one or more shares.", tot))
     else if (tot < 99.9999)
-      p(style = sprintf(st, "#42555e"), sprintf("Programs add up to %.1f%%; the remaining %.1f%% stays on usual care.", tot, 100 - tot))
-    else p(style = sprintf(st, "#2f8f5b"), "Programs add up to 100% of the population.")
+      p(style = sprintf(st, "#42555e"), sprintf("All subgroups add up to %.1f%%; the remaining %.1f%% stays on usual care.", tot, 100 - tot))
+    else p(style = sprintf(st, "#2f8f5b"), "All subgroups add up to 100% of the population.")
     tagList(main, if (length(off)) p(style = sprintf(st, "#c77d0a"),
       sprintf("%s %s switched off below, so %s share is not counted.", paste(off, collapse = " and "),
               if (length(off) > 1) "are" else "is", if (length(off) > 1) "their" else "its")))
